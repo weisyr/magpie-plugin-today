@@ -1,148 +1,87 @@
-<div align="center">
-
-<a href="https://github.com/HQ-YYK/magpie-plugin-today"><img src="https://raw.githubusercontent.com/HQ-YYK/magpie-plugin-today/main/assets/icon.png" width="104" alt="Today AI"></a>
-
 # magpie-plugin-today
 
-### Both Today AI sites, one plugin. Native tool calling included.
+把 Today AI 账号接进 Magpie 的供应商插件。纯 JS、零依赖，国内站（todayai.cn）与国际站（today.ai）一包双端。多用户多账号：每个账号各自登录、各自额度、各自对话绑定，不写死任何人的账号信息。
 
-**Use your Today AI China (`todayai.cn`) and International (`today.ai`) plans in any agent.**<br>
-One-click isolated browser sign-in, real WebSocket streaming, live model tiers, `reasoning_content`,<br>
-and dual-site native tool calling (`tool_calls`) — with zero runtime dependencies.
+- Provider id：`today`（国内站）/ `today-global`（国际站）
+- 版本：**1.0**
+- 显示名称：Today / Today Global
+- 模型：账号实时目录拉取，拉不到时显示「Today（账号当前档位）」
 
-[![npm](https://img.shields.io/npm/v/magpie-plugin-today?label=npm&color=111111)](https://www.npmjs.com/package/magpie-plugin-today) [![Stars](https://img.shields.io/github/stars/HQ-YYK/magpie-plugin-today?style=flat&color=111111)](https://github.com/HQ-YYK/magpie-plugin-today/stargazers) [![Node](https://img.shields.io/badge/node-%3E%3D22.19-111111)](package.json) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
-![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![OpenCode](https://img.shields.io/badge/OpenCode-1.x%20%2F%202.x-111111)
+## 安装
 
-**[Quick Start](#quick-start)** &nbsp;·&nbsp; **[Providers](#providers)** &nbsp;·&nbsp; **[What It Does](#what-it-does)** &nbsp;·&nbsp; **[Privacy](#privacy--security)** &nbsp;·&nbsp; **[Changelog](CHANGELOG.md)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+在 Magpie 插件页从本地 zip/目录导入，或：
 
-</div>
-
-<br>
-
-> **Unofficial, at your own risk.** Connects to Today AI using desktop-client protocols. If you also use `hub-today` / `hub-today-intl` from `magpie-providers-hub`, both share the same Today account quota pool.
-
-
-## Architecture: Agent-to-Agent Bridge
-
-This plugin does not call a raw model inference API; it invokes the **Today agent** itself. Requests are forwarded through the Magpie gateway into a Today task conversation, where the Today agent plans and executes inside its own runtime, memory, and toolchain — an agent-to-agent (A2A) nested invocation.
-
-Consequently, **the Today agent cannot invoke DSH built-in tools**: DSH's tool catalog, system prompt, and tool execution loop live on the host side, outside Today's runtime. Forwarding tool definitions would only burn input tokens and invite tool-call hallucination.
-
-The plugin therefore defaults to **pure-chat verbatim passthrough**: only the user's latest original message and attachments are forwarded — no DSH system prompt, tool catalog, tool results, or history. Reply text is returned as-is; all generated artifacts (images, documents, spreadsheets, presentations, video, audio, archives, PDF) are downloaded with the signed-in session and embedded as data URLs (images render inline, other files download directly), with explicit fallback to the original Today link on failure or size limits.
-
-> Icon from [duruoxian/today-magpie-bridge](https://github.com/duruoxian/today-magpie-bridge). Based on [HQ-YYK/magpie-plugin-today](https://github.com/HQ-YYK/magpie-plugin-today) v0.4.1, MIT. Provider IDs `today` / `today-global` unchanged; overlay import preserves sign-in.
-
-## Quick start
-
-**1 · Install.** Open **[magpie](https://usemagpie.ai)** → **Plugins → Discover** → search **`Today AI`** (`magpie-plugin-today`) → click **Install**.
-
-Or from the terminal:
-
-```sh
-magpie plugin add magpie-plugin-today
+```
+magpie plugin add /path/to/magpie-plugin-today
 ```
 
-**2 · Sign in.** Open **Providers → Add provider** and pick **Today AI** (`today`) or **Today AI Global** (`today-global`). Click **One-click browser sign-in** — an isolated temporary Chrome/Edge window opens the official login page (Google, Apple, Email, or Phone) and closes itself automatically once signed in.
+装完在供应商列表里会出现「Today」和「Today Global」，点登录。多账号重复添加即可。
 
-```sh
-magpie plugin login today         # China (todayai.cn)
-magpie plugin login today-global  # International (today.ai)
+## 登录
+
+三种方式任选：
+
+1. **浏览器一键登录**：弹出独立临时浏览器窗口完成官方登录，登完自动关窗并保存可自动续期的会话 Cookie。
+2. **验证码**：国内站手机号短信验证码，国际站邮箱验证码。
+3. **Cookie / Bearer**：浏览器登录 Today 后粘贴会话 Cookie 串（高级用法，过期需重新粘贴）。
+
+登录凭据由 Magpie 保存。建议先用非主力账号试。
+
+## 工作逻辑（纯原话模式）
+
+这是 1.0 的核心设计，和把网页端封装成工具调用的网关不同：
+
+- **只发原话**：每轮只把你最后一句原话（加附件）发给 Today。客户端（DSH Go 等）的系统提示、工具目录、历史消息、注入的技能目录/system-reminder 一律剥掉不发，输入不随历史膨胀、不白耗额度。
+- **上游干活**：Today 那侧的智能体在它自己的运行时里用它自己的工具干活（查天气、生图、写文件、导出形象资源等），和你在 Today app 里直接聊是同一条链路。
+- **状态判结束**：插件等上游本轮完成且产物落稳才结束客户端回合，中间进度流式转发。不会只回一句承诺就停。
+- **不返回 tool_calls**：客户端本地工具（DSH 工作区文件等）操作不了，这是纯原话模式的代价；换来的是上游完整能力。
+- **产物回传**：
+  - 图片带登录态下载后内嵌回回复正文显示；下载逐跳跟重定向，跨出 Today 域名不带鉴权。
+  - 文件/SVG 优先经 DSH 自己的 `write` + `present` 工具交付呈现（文本类写原文），失败自动降级为正文下载链接；同名预览图不重复显示。
+  - 天气类回复附 dsh-ui 天气卡（最高/最低/天气/温差/降雨概率），DSH 原生渲染；解析不到字段就不出卡，不编数字。
+  - 「导出形象资源」拉顶部形象各状态图/GIF/视频，清单按序号单包导出。
+  - 超限或取不到的产物在回复里如实说明并带状态码序列，可去 Today app 对应任务里下载，不静默丢弃。
+- **重试去重**：客户端重试同一请求时回放同一回合结果，不重复发上游、不重复生成、不白耗额度。
+- **辅助请求本地拦截**：DSH 的会话标题生成、后台 Timeline 报告、CONTEXT CHECKPOINT、自动压缩摘要等辅助请求在本地生成回复返回，不发上游、不建新任务、不耗额度。
+- **声明上下文 50M**：上下文实际在 Today 侧处理；DSH 按历史文本估算，图片 base64 内嵌会被算成几十万 token，声明调大防提前压缩断绑定。usage 报文字估算（剔除媒体）。
+
+## 记忆与任务（两侧怎么对应）
+
+理解这块能避免很多困惑：
+
+- **记忆在 Today 任务会话里，不在 DSH 里**。DSH 每轮把全部历史发给插件，插件只取最后一句原话；上下文延续靠的是 Today 那个任务会话自己的记忆。所以 DSH 侧看起来是同一对话，Today 侧对应一个持续复用的任务（动态）。
+- **绑定方式**：插件用本地指纹（你此前说过的话 + 上轮回复）认对话，多把别名钥匙任一命中就复用原任务。指纹只在本地算，不发上游。
+- **绑定暂不持久化**：映射存在插件内存，覆盖导入新版、重启 Magpie 核心后，下一句会新开一个任务断一次记忆，之后重新绑定。Today 凭据是 Cookie 串、没有可写回的凭据包，这是和 Muse 插件的差别。
+- **什么时候会开新任务**：
+  - DSH 新建对话（首轮永远新开，不继承旧对话）；
+  - 在 DSH 里编辑重发、开分支、历史被压缩到认不出；
+  - 覆盖导入/重启后第一句；
+  - 换账号聊同一 DSH 对话（绑定按账号分开）。
+- **删除不对称**（重要）：
+  - 在 DSH 删对话，插件收不到通知，Today 任务不会跟着删，会留在 Today app 动态列表里，需要时手动清。
+  - 在 Today app 删任务，DSH 对话文字还在，但记忆没了：下一句发过去是没上下文的新对话。
+  - 两侧都想干净：DSH 删对话后，去 Today app 把对应任务也删掉。
+
+## 额度显示
+
+账号卡显示套餐额度与重置时间。读不到时如实说明，不编造数字。注意国内站新用户赠额多为一次性、用完不重置，以账号页实际显示为准。
+
+## 已知限制
+
+- 不做客户端工具调用，操作不了 DSH 本地工作区。
+- DSH 的 `write` 只写文本原文，二进制文件（zip/视频）经工具交付落盘会是乱码，这类产物走正文下载链接；SVG/文本/JSON 类工具交付正常。
+- 产物内嵌回传有体积上限，超限说明后去 Today app 对应任务下载；回复数据小而分批，不把大批 data URL 塞进一条回复。
+- 绑定不持久化，重启断一次记忆（见上）。
+- 取消请求不保证上游停止生成/计费。
+
+## 风险提示
+
+非官方协议实现（基于 HQ-YYK/magpie-plugin-today v0.4.1 修改，MIT；图标来源 duruoxian/today-magpie-bridge）：上游随时改版可能导致登录或对话失效；用网页账号协议接第三方客户端可能触发上游风控（额外验证、限流、封号）。自行承担账号风险。
+
+## 开发
+
+```
+node --test tests/*.test.mjs
 ```
 
-<sub>No desktop browser (e.g. headless Linux / SSH)? Use **Phone OTP** (China), **Email OTP** (Global), or **Paste Cookie / Bearer** directly in the prompt.</sub>
-
-**3 · Pick a model.** Open **Agents** in magpie, pick your client (Claude Code, Codex, OpenCode, Cursor, ZCode, etc.), and choose any `today/<model>` or `today-global/<model>` discovered live from your account.
-
-## Providers
-
-One package registers two completely isolated providers — separate auth domains, session stores, model catalogs, and connector devices:
-
-| Provider ID | Site | API / Auth | Sign-in methods |
-| :-- | :-- | :-- | :-- |
-| `today` | Today AI China (`todayai.cn`) | `api.todayai.cn` / `auth.todayai.cn` | **Browser one-click**, Phone SMS OTP, Cookie / Bearer |
-| `today-global` | Today AI Global (`today.ai`) | `api.today.ai` / `auth.today.ai` | **Browser one-click** (Google / Apple / Email), Email OTP, Cookie / Bearer |
-
-## How it works
-
-```mermaid
-flowchart LR
-  A["Any Agent<br/>Claude Code · Codex · OpenCode"] --> M["magpie Gateway<br/>127.0.0.1:3425"]
-  M --> P["magpie-plugin-today<br/>today · today-global"]
-  P -- "WebSocket + Device Tools<br/>invocation.request / result" --> T["Today AI API<br/>todayai.cn · today.ai"]
-  P -. "HTTP Polling Fallback" .-> T
-```
-
-## What it does
-
-| | |
-| :-- | :-- |
-| **Dual-site native tool calling** | When a request includes OpenAI `tools[]`, registers or reuses a deterministic connector device per `(site, account)`, uploads the tool catalog after WS handshake, suspends the run on `invocation.request`, returns standard `tool_calls` (streaming, non-streaming, and multi-step tool loops), and resumes the exact same WS run when the agent sends back `role: "tool"`. |
-| **Real WebSocket streaming** | Connects directly to Today's canonical WebSocket (`event.push`) with automatic HTTP polling catch-up if the socket drops. |
-| **Live model catalog (v2 + v1)** | Discovers all official and BYOK custom models live from `/v1/model-services/catalog` and `/v1/model-services/selection`, seamlessly falling back to `/v1/pricing/status`. Serializes `PUT` model switch + `POST /v1/messages` per account so concurrent requests never cross models. |
-| **Reasoning & system prompts** | Passes Today's thinking stream through as standard `reasoning_content` (streaming & non-streaming) and preserves `system` / `developer` instructions on the first turn of each task conversation. |
-| **Per-session task isolation** | Maps each magpie session to its own Today task conversation by default — never pollutes your main chat and never calls `message-deletions` to hide history. |
-| **Image attachments (SSRF-safe)** | Uploads `data:image/*;base64,...` attachments to `/v1/files`. Refuses arbitrary `http(s)` URLs by design so no remote or localhost SSRF is possible. |
-| **Generated file return** | Returns Today-generated images embedded as Markdown and documents, spreadsheets, video, audio, archives and other files as Markdown download links. |
-| **Quota & rate-limit aware** | Reports full plan and breakdown windows to magpie's quota card, forwards upstream `429 Retry-After` headers, and deduplicates concurrent `/api/token` refreshes. |
-
-## Platforms & hosts
-
-Pure Node ESM with **zero runtime dependencies** and no native binaries:
-
-| Platform / Host | Support | Auto-detected browsers for one-click sign-in |
-| :-- | :-- | :-- |
-| **macOS** (Apple Silicon / Intel) | Supported | Chrome, Edge, Chromium, Brave (`/Applications`, `~/Applications`) |
-| **Windows** | Supported (verified) | Chrome, Edge, Brave (`Program Files`, `LocalAppData`) |
-| **Linux** | Supported | `google-chrome`, `chromium`, `microsoft-edge`, `brave-browser` |
-| **magpie Desktop & CLI** | Supported | One-click install from Discover or `magpie plugin add` |
-| **OpenCode 1.x / 2.x** | Supported | Dedicated `opencode.mjs` (1.x) and `opencode2.mjs` (2.x) entries |
-
-## Privacy & security
-
-| | |
-| :-- | :-- |
-| **No keychain or browser DB access** | One-click sign-in always launches a fresh temporary `--user-data-dir` and deletes it immediately on close. Never touches your everyday browser profile, OS Keychain, or Windows DPAPI. |
-| **Loopback CDP + strict domain allowlist** | Binds CDP exclusively to `127.0.0.1` on an ephemeral port and only reads official session cookies matching the exact target site domain. |
-| **No hidden deletions** | Never calls `message-deletions`; all isolated task conversations remain visible and auditable in your Today account. |
-| **Zero third-party traffic** | Communicates exclusively with official `todayai.cn` and `today.ai` domains. |
-
-## Options & environment
-
-```sh
-magpie plugin options today '{"isolation":"task","attachments":true,"reasoning":true,"tools":true,"contextWindow":200000}'
-magpie plugin options today-global '{"isolation":"task","attachments":true,"reasoning":true,"tools":true,"contextWindow":200000}'
-```
-
-| Option | Default | Description |
-| :-- | :-- | :-- |
-| `isolation` | `"task"` | `"task"` creates one Today task conversation per session (preserving first-turn `system` prompt); `"main"` shares the account main chat |
-| `tools` | `true` | Enable dual-site native device tool calling (`capabilities.toolcall: true`) |
-| `reasoning` | `true` | Pass thinking stream through as `reasoning_content` |
-| `attachments` | `true` | Upload `data:image/*` attachments and advertise image input |
-| `contextWindow` | `200000` | Context window advertised to agents (Today enforces a 1 MiB per-message limit) |
-
-<sub>Optional env vars: `TODAY_BROWSER` (custom Chrome/Edge path), `TODAY_BROWSER_PROFILE` (optional persistent isolated profile dir; empty by default), `TODAY_CN_{API,WEB,AUTH}_BASE`, `TODAY_GLOBAL_{API,WEB,AUTH}_BASE`.</sub>
-
-## Development
-
-```sh
-npm test       # 43 offline unit, contract, dual-site E2E & tool-calling tests
-npm run probe  # Live endpoint & OTP schema probe against todayai.cn & today.ai (no account needed)
-```
-
-## Credits
-
-Built with inspiration and protocol references from:
-
-- [Souitou-iop/magpie-plugin-today-auth](https://github.com/Souitou-iop/magpie-plugin-today-auth) — Today AI (`todayai.cn`) canonical messaging, task isolation, file uploads, quota mapping, and phone OTP protocol.
-- [Cheyenne-xu/magpie-plugin-today-auth](https://github.com/Cheyenne-xu/magpie-plugin-today-auth) — Connector device tools protocol (`/registry/devices/{id}/tools` and WebSocket `invocation.request` / `invocation.result` suspend-and-resume).
-- [magpie-community/plugins · workbuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy) — Dual-site plugin structure, OpenCode 1.x / 2.x entrypoints, and community compliance patterns.
-
-## License
-
-[MIT](LICENSE)
-
-> v0.4.4: 纯对话模式默认开启（`pureChat`，只发送最后一条用户原文，不带 system/工具/历史，省 token；设 `pureChat: false` 恢复旧行为）。文件产物带登录态下载后以 data URL 内嵌回传（图片上限 8MB、其他文件 16MB），失败保留原链接。
-
-> v0.4.8: Pure-chat passthrough now strips DSH-injected `<system-reminder>` / `<available_skills>` catalog blocks (including unclosed ones) from user messages; injection-only trailing messages fall back to the last real user prompt, attachments kept.
-> v0.4.7: Send `导出形象资源` in DSH to export all state animations/images of the 6 top Today characters via the signed-in session (`GET /v1/config` → `defaultAvatarStatesGroups`; `defaultAvatars` is only silhouette fallback); handled locally by the plugin, not forwarded to the Today agent.
+全部离线 mock 测试，不访问网络、不需要真账号。
