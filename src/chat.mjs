@@ -35,6 +35,7 @@ import {
   weatherCardNote,
 } from "./delivery.mjs"
 import { stripInjectedText } from "./pure.mjs"
+import { bridgeInstructions, isWorkIntent, parseSkillRequest, parseToolBlock, skillCatalogText, toolResultPrompt } from "./bridge.mjs"
 import { exportAvatarResources, parseAvatarExportCommand } from "./avatars.mjs"
 import { DONE, ERROR, streamReply, TEXT, TOOL } from "./stream.mjs"
 import {
@@ -101,6 +102,8 @@ const turnCache = new Map() // scoped requestKey -> {at, text}
 const lastTurnByAccount = new Map() // acct -> scoped requestKey (only immediate repeats replay)
 const TURN_CACHE_MS = 3 * 60_000
 const pendingDeliveries = new Map() // toolCallId -> {steps, index, finalText, at}
+const bridgeInjected = new Set()
+const pendingBridge = new Map() // toolCallId -> {at}
 
 export function resetChatState() {
   currentModeByAccount.clear()
@@ -109,6 +112,8 @@ export function resetChatState() {
   turnCache.clear()
   lastTurnByAccount.clear()
   pendingDeliveries.clear()
+  bridgeInjected.clear()
+  pendingBridge.clear()
   resetDeviceToolsState()
 }
 
@@ -232,7 +237,9 @@ export async function chatFetch({
   // write/present 交付续跑：DSH 执行完一步工具带 role:"tool" 回来，
   // 本地推进下一步，绝不把原话重发上游。
   const tailTool = messages[messages.length - 1]?.role === "tool" ? messages[messages.length - 1] : null
-  const pendingDelivery = tailTool ? pendingDeliveries.get(String(tailTool.tool_call_id ?? "")) : null
+  const pendingDelivery0 = tailTool ? pendingDeliveries.get(String(tailTool.tool_call_id ?? "")) : null
+  const pendingDelivery = pendingDelivery0?.bridge ? null : pendingDelivery0
+  if (pendingDelivery0?.bridge) pendingDeliveries.delete(String(tailTool.tool_call_id ?? ""))
   if (pendingDelivery) {
     pendingDeliveries.delete(String(tailTool.tool_call_id ?? ""))
     clearTimeout(timer)
@@ -333,10 +340,22 @@ export async function chatFetch({
 
   const isFirstTurn = isolation === "main" || !sessionKey || !conversationOf(acct, sessionKey, s.id)
 
-  const prompt = truncate(
+  let prompt = truncate(
     promptFromMessages(messages, { maxBytes: PROMPT_MAX_BYTES, includeSystem: !pureChat && isFirstTurn, pureChat }),
     PROMPT_MAX_BYTES,
   )
+  // 组合模式：干活触发词首轮注入工具桥+技能目录；工具结果尾部续跑同一会话
+  const declaredForBridge = (Array.isArray(payload.tools) ? payload.tools : [])
+    .map((t) => ({ name: String(t?.function?.name ?? t?.name ?? ""), params: Object.keys(t?.function?.parameters?.properties ?? {}).map((n) => ({ name: n, required: (t?.function?.parameters?.required ?? []).includes(n) })) }))
+    .filter((t) => t.name)
+  const convBridgeKey = `${acct}:${prevUserWords[0] || promptWords}`
+  if (tailTool && !pendingDelivery) {
+    const raw = typeof tailTool.content === "string" ? tailTool.content : JSON.stringify(tailTool.content ?? "")
+    prompt = toolResultPrompt("bash", raw)
+  } else if (isWorkIntent(promptWords) && !bridgeInjected.has(convBridgeKey)) {
+    bridgeInjected.add(convBridgeKey)
+    prompt = `${prompt}\n\n${bridgeInstructions(declaredForBridge)}\n\n${skillCatalogText()}`
+  }
   // DSH 标题请求本地拦截，不发上游
   const title = titleIntercept(prompt)
   if (title !== null) {
@@ -374,6 +393,15 @@ export async function chatFetch({
         rememberConversation(acct, key, { conversationId: known.conversationId, taskId: known.taskId }, s.id)
       }
     }
+    const parsedTool = parseToolBlock(fullText)
+    if (parsedTool && toolNames.includes(parsedTool.tool)) {
+      return {
+        appendText: "",
+        cleanText: parsedTool.before || "",
+        delivery: { steps: [{ name: parsedTool.tool, arguments: parsedTool.args }], finalText: "" },
+        bridge: true,
+      }
+    }
     const { text: clean, files } = extractDataFiles(fullText)
     const plan = deliveryPlan(files, toolNames)
     const weather = weatherCardNote(prompt, clean)
@@ -390,10 +418,10 @@ export async function chatFetch({
         delivery: { steps: plan, finalText: `文件已交付：${paths.join("、")}` },
       }
     }
-    const finalText = [fullText.trim(), weather].filter(Boolean).join("\n\n")
+    const finalText = [fullText.replace(/```dsh-(tool|skill)[\s\S]*?(```|$)/g, "").trim(), weather].filter(Boolean).join("\n\n")
     turnCache.set(turnCacheKey, { at: Date.now(), text: finalText })
     lastTurnByAccount.set(acct, turnCacheKey)
-    return { appendText: [heldText.trim(), weather].filter(Boolean).join("\n\n"), cleanText: finalText, delivery: null }
+    return { appendText: [heldText.replace(/```dsh-(tool|skill)[\s\S]*?(```|$)/g, "").trim(), weather].filter(Boolean).join("\n\n"), cleanText: finalText, delivery: null }
   }
 
   // 特殊指令「导出形象资源」：插件本地用登录态拉 /v1/config 回传形象动画，
@@ -409,7 +437,7 @@ export async function chatFetch({
       if (fin.delivery) {
         const step = fin.delivery.steps[0]
         const { callId, frame } = deliveryStepFrame({ id, model, created, step, text: fin.cleanText })
-        pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, at: Date.now() })
+        pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, bridge: !!fin.bridge, at: Date.now() })
         if (!wantStream) return json(200, frame)
         const frames =
           chunkFrame({ id, model, created, delta: { role: "assistant", content: "" } }) +
@@ -649,7 +677,7 @@ async function respondWhole({ iterator, site, sessionKey, id, model, created, pr
       if (fin.delivery) {
         const step = fin.delivery.steps[0]
         const { callId, frame } = deliveryStepFrame({ id, model, created, step, text: fin.cleanText })
-        pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, at: Date.now() })
+        pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, bridge: !!fin.bridge, at: Date.now() })
         return json(200, frame)
       }
       text = fin.cleanText
@@ -713,8 +741,8 @@ function streamResponse({
             return push(chunkFrame({ id, model, created, delta: { reasoning_content: event.text } }))
           }
           text += event.text
-          // 产物 data URL 先扣住：收尾时决定走 write+present 还是正文内嵌
-          if (finalize && event.text.includes("](data:")) {
+          // 产物 data URL / dsh-tool 围栏先扣住：收尾决定交付形状，围栏不进 DSH 显示
+          if (finalize && (heldText || event.text.includes("](data:") || (event.text.includes("```") || event.text.includes("dsh-tool")))) {
             heldText += event.text
             return true
           }
@@ -766,12 +794,15 @@ function streamResponse({
           if (finalize && (finished || text)) {
             const fin = finalize(text, heldText)
             if (fin.appendText) {
-              push(chunkFrame({ id, model, created, delta: { content: `\n\n${fin.appendText}` } }))
+              const payload = `\n\n${fin.appendText}`
+              for (let i = 0; i < payload.length; i += 65536) {
+                push(chunkFrame({ id, model, created, delta: { content: payload.slice(i, i + 65536) } }))
+              }
             }
             if (fin.delivery && finished) {
               const step = fin.delivery.steps[0]
               const callId = toolCallId()
-              pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, at: Date.now() })
+              pendingDeliveries.set(callId, { steps: fin.delivery.steps, index: 0, finalText: fin.delivery.finalText, bridge: !!fin.bridge, at: Date.now() })
               push(chunkFrame({ id, model, created, delta: { tool_calls: [{ index: 0, id: callId, type: "function", function: { name: step.name, arguments: JSON.stringify(step.arguments) } }] } }))
               push(chunkFrame({ id, model, created, delta: {}, finishReason: "tool_calls" }))
               push(SSE_DONE)

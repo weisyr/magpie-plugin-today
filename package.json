@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-today",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Today: agent-to-agent bridge forwarding only the user's original prompt and attachments to the Today agent (todayai.cn / today.ai) via Magpie; Today cannot invoke DSH built-in tools, so pure-chat passthrough is used and all generated artifacts (images, documents, spreadsheets, presentations, video, audio, archives, PDF) are returned inline/downloadable.",
   "type": "module",
   "main": "./opencode.mjs",
